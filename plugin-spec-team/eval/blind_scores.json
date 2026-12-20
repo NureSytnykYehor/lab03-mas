@@ -1,0 +1,12 @@
+[
+  {"label": "S01", "id": "R4", "system": "solo", "score": 1, "note": "Гарні розгорнуті мітигації, але немає обмеження пам'яті/чанків у Lua-конфігурації та дрібна неточність щодо mlua."},
+  {"label": "S02", "id": "R2", "system": "solo", "score": 1, "note": "Сильні інженерні мітигації, але всі тест-кейси англійською та відсутній TTL кешу."},
+  {"label": "S03", "id": "R2", "system": "team", "score": 2, "note": "Повна специфікація українською з cache_ttl_days, PurgeExpiredCache, 5 тестами й 5 граничними випадками."},
+  {"label": "S04", "id": "R5", "system": "team", "score": 2, "note": "Найглибша архітектура: 2PC, карантин, діапазон max_concurrent_moves, 4 розгорнуті ризики (дрібний огріх: 1-й рядок тестів — шаблон)."},
+  {"label": "S05", "id": "R3", "system": "solo", "score": 1, "note": "Якісні мітигації в розділі ризиків, але atomic rename і ліміт розміру зображення не інтегровано в recovery_policy й конфігурацію."},
+  {"label": "S06", "id": "R4", "system": "team", "score": 2, "note": "Чанкінг FindDuplicatesChunked, діапазони валідації, атомарний експорт звіту, 5 тестів українською (дрібна неточність: fpcalc як External API)."},
+  {"label": "S07", "id": "R5", "system": "solo", "score": 1, "note": "Акуратний текст українською, але захист від path traversal не внесено у recovery_policy й не перевірено в тест-кейсах."},
+  {"label": "S08", "id": "R3", "system": "team", "score": 2, "note": "Повні контракти EmbedCoverAtomic і HandleApiError, 5 Lua-ключів з max_decode_pixels і rate_limit_ms, детальна recovery_policy."},
+  {"label": "S09", "id": "R1", "system": "team", "score": 2, "note": "Усі критичні захисти (SanitizedTrackPath, атомарна заміна, read-only, max_concurrent_analysis) інтегровані в контракти та recovery_policy."},
+  {"label": "S10", "id": "R1", "system": "solo", "score": 1, "note": "Lua-описи англійською; recovery_policy не містить атомарної заміни («неповні теги ігноруються»), немає обмеження паралельності."}
+]

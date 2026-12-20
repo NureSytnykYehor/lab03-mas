@@ -1,0 +1,224 @@
+{
+  "state": {
+    "drafts": 2,
+    "feedback": "Додайте механізм атомарного перезапису файлів (atomic file replace) у політику відновлення або опис WriteTags для запобігання втраті даних через бібліотеку lofty.; Обмежте паралельність обробки (bounded concurrency) у конфігурації або логіці актора для запобігання вичерпаванню оперативної пам'яті (RAM).; Додайте валідацію граничних значень target_lufs у lua_config_keys для уникнення некоректних float параметрів.; Оновіть recovery_policy або actor_messages для обробки помилок декодування пошкоджених файлів та файлів лише для читання (read-only).",
+    "format_issues": [],
+    "kb_context": "",
+    "request": "Плагін ReplayGain (EBU R128) для аналізу гучності аудіофайлів FLAC, MP3 і OPUS та запису відповідних тегів без перекодування.",
+    "plugin_spec": {
+      "plugin_name": "replaygain_ebur128",
+      "title": "ReplayGain EBU R128 Analyzer",
+      "pipeline_stage": "normalize",
+      "summary": "Аналізує інтегровану гучність аудіофайлів за стандартом EBU R128 з обмеженою паралельністю та записує теги ReplayGain без перекодування за допомогою атомарного оновлення файлів.",
+      "supported_formats": [
+        "FLAC",
+        "MP3",
+        "OPUS"
+      ],
+      "actor_messages": [
+        "AnalyzeTrack: TrackPath -> R128Metrics",
+        "WriteTags: TrackPath & R128Metrics -> TagResult",
+        "GetAnalysisStatus: TrackId -> TrackState"
+      ],
+      "lua_config_keys": [
+        "target_lufs (float, -23.0): цільовий рівень гучності у LUFS для стандарту EBU R128 у діапазоні від -70.0 до -10.0",
+        "max_concurrency (integer, 4): максимальна кількість паралельних задач декодування та аналізу для запобігання вичерпаванню RAM",
+        "write_track_gain (boolean, true): чи записувати індивідуальні теги гучності треку",
+        "write_album_gain (boolean, true): чи розраховувати та записувати спільний альбомний тег гучності"
+      ],
+      "recovery_policy": "У разі збою актора, помилки декодування пошкодженого файлу або неможливості запису через доступ лише для читання транзакція SQLite WAL фіксує статус помилки без зміни стану файлу, а запис тегів через бібліотеку lofty виконується через атомарне створення тимчасового файлу з подальшою заміна оригінального (atomic file replace), що унеможливлює пошкодження даних.",
+      "assumptions": [
+        "Бібліотека lofty підтримує безпечний запис тегів ReplayGain для форматів FLAC, MP3 та OPUS без зміни потоку аудіодоних.",
+        "Аналіз EBU R128 виконується за допомогою потокового декодування аудіо з контрольованим обмеженням паралельності для економії оперативної пам'яті."
+      ]
+    },
+    "reliability_review": {
+      "risks": [
+        {
+          "category": "Resource Exhaustion",
+          "severity": "medium",
+          "description": "Обробка великих файлів FLAC або OPUS при масовому виконанні AnalyzeTrack може призвести до перевищення ліміту RAM через нестабільну буферизацію декодера.",
+          "mitigation": "bounded concurrency"
+        },
+        {
+          "category": "Data Loss",
+          "severity": "high",
+          "description": "Помилка під час виклику WriteTags для форматів MP3 (ID3v2) або FLAC через бібліотеку lofty може пошкодити оригінальний аудіофайл, якщо не використовувати проміжний файл.",
+          "mitigation": "atomic file replace"
+        },
+        {
+          "category": "Crash Recovery",
+          "severity": "medium",
+          "description": "Збій актора під час обробки TrackPath може залишити записи в базі даних у невизначеному стані TrackState без оновлення метрик R128Metrics.",
+          "mitigation": "SQLite transaction boundaries"
+        }
+      ]
+    },
+    "qa_review": {
+      "testability": 4,
+      "missing_cases": [
+        "Обробка пошкодженого аудіофайлу формату FLAC, MP3 або OPUS",
+        "Спроба запису тегів у аудіофайл із прапорцем доступу лише для читання (read-only)",
+        "Перевірка поведінки системи при виставленні target_lufs за межами допустимого діапазону (-70.0 до -10.0)",
+        "Ідемпотентність повторного виклику WriteTags для вже обробленого треку",
+        "Збій дискової системи під час атомарної заміни файлу через тимчасовий файл"
+      ],
+      "test_cases": [
+        "AnalyzeTrack з валідним FLAC файлом та target_lufs = -23.0 -> Повертається об'єкт R128Metrics без помилок декодування",
+        "WriteTags для MP3 файлу з write_track_gain = true та write_album_gain = true -> Теги ReplayGain успішно записуються без зміни аудіопотоку",
+        "GetAnalysisStatus для неіснуючого TrackId -> Повертається стан помилки або не знайдено",
+        "AnalyzeTrack з пошкодженим аудіофайлом -> Транзакція SQLite WAL фіксує статус помилки без зміни стану оригінального файлу",
+        "WriteTags для OPUS файлу з прапорцем доступу лише для читання -> Операція завершується помилкою доступу, стан файлу залишається незмінним"
+      ]
+    },
+    "verdict": {
+      "decision": "APPROVE",
+      "comments": []
+    },
+    "stop_reason": "approved",
+    "report": "# ReplayGain EBU R128 Analyzer (`replaygain_ebur128`)\n\n**Етап конвеєра:** `normalize` | **Формати:** FLAC, MP3, OPUS\n\nАналізує інтегровану гучність аудіофайлів за стандартом EBU R128 з обмеженою паралельністю та записує теги ReplayGain без перекодування за допомогою атомарного оновлення файлів.\n\n## Контракт актора (`kameo`)\n- `AnalyzeTrack: TrackPath -> R128Metrics`\n- `WriteTags: TrackPath & R128Metrics -> TagResult`\n- `GetAnalysisStatus: TrackId -> TrackState`\n\n## Конфігурація Lua (`config.lua`)\n- `target_lufs (float, -23.0): цільовий рівень гучності у LUFS для стандарту EBU R128 у діапазоні від -70.0 до -10.0`\n- `max_concurrency (integer, 4): максимальна кількість паралельних задач декодування та аналізу для запобігання вичерпаванню RAM`\n- `write_track_gain (boolean, true): чи записувати індивідуальні теги гучності треку`\n- `write_album_gain (boolean, true): чи розраховувати та записувати спільний альбомний тег гучності`\n\n## Відновлення після збою (SQLite WAL)\nУ разі збою актора, помилки декодування пошкодженого файлу або неможливості запису через доступ лише для читання транзакція SQLite WAL фіксує статус помилки без зміни стану файлу, а запис тегів через бібліотеку lofty виконується через атомарне створення тимчасового файлу з подальшою заміна оригінального (atomic file replace), що унеможливлює пошкодження даних.\n\n## Припущення та відкриті питання\n- Бібліотека lofty підтримує безпечний запис тегів ReplayGain для форматів FLAC, MP3 та OPUS без зміни потоку аудіодоних.\n- Аналіз EBU R128 виконується за допомогою потокового декодування аудіо з контрольованим обмеженням паралельності для економії оперативної пам'яті.\n\n## План тестування (тестованість 4/5)\n- AnalyzeTrack з валідним FLAC файлом та target_lufs = -23.0 -> Повертається об'єкт R128Metrics без помилок декодування\n- WriteTags для MP3 файлу з write_track_gain = true та write_album_gain = true -> Теги ReplayGain успішно записуються без зміни аудіопотоку\n- GetAnalysisStatus для неіснуючого TrackId -> Повертається стан помилки або не знайдено\n- AnalyzeTrack з пошкодженим аудіофайлом -> Транзакція SQLite WAL фіксує статус помилки без зміни стану оригінального файлу\n- WriteTags для OPUS файлу з прапорцем доступу лише для читання -> Операція завершується помилкою доступу, стан файлу залишається незмінним\n\n### Пропущені граничні випадки\n- Обробка пошкодженого аудіофайлу формату FLAC, MP3 або OPUS\n- Спроба запису тегів у аудіофайл із прапорцем доступу лише для читання (read-only)\n- Перевірка поведінки системи при виставленні target_lufs за межами допустимого діапазону (-70.0 до -10.0)\n- Ідемпотентність повторного виклику WriteTags для вже обробленого треку\n- Збій дискової системи під час атомарної заміни файлу через тимчасовий файл\n\n## Ризики надійності та безпеки даних\n- **[MEDIUM] Resource Exhaustion**: Обробка великих файлів FLAC або OPUS при масовому виконанні AnalyzeTrack може призвести до перевищення ліміту RAM через нестабільну буферизацію декодера. -> bounded concurrency\n- **[HIGH] Data Loss**: Помилка під час виклику WriteTags для форматів MP3 (ID3v2) або FLAC через бібліотеку lofty може пошкодити оригінальний аудіофайл, якщо не використовувати проміжний файл. -> atomic file replace\n- **[MEDIUM] Crash Recovery**: Збій актора під час обробки TrackPath може залишити записи в базі даних у невизначеному стані TrackState без оновлення метрик R128Metrics. -> SQLite transaction boundaries\n\n## Рішення\nAPPROVE після 2 чернеток (причина зупинки: approved)."
+  },
+  "trace": [
+    {
+      "t": 0.0,
+      "author": "plugin_spec_team",
+      "node": "intake@1",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 1.97,
+      "author": "plugin_architect",
+      "node": "plugin_architect@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"replaygain_ebur128\",\n  \"title\": \"ReplayGain EBU R128 Analyzer\",\n  \"pipeline_stage\": \"normalize\",\n  \"summary\": \"Аналізує інтегровану гучність аудіофайлів за стандартом EBU R128 та записує теги ReplayGain без перекодування.\",\n  \"supported_formats\": [\n    \"FLAC\",\n    \"MP3\",\n    \"OPU"
+    },
+    {
+      "t": 1.98,
+      "author": "plugin_spec_team",
+      "node": "spec_check@1",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 3.57,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"risks\": [\n    {\n      \"category\": \"Data Loss\",\n      \"severity\": \"high\",\n      \"description\": \"Під час виконання повідомлення WriteTags для форматів FLAC, MP3 або OPUS бібліотека lofty може пошкодити файл або знищити існуючі теги у разі аварійного завершення процесу або відключення живлення під"
+    },
+    {
+      "t": 3.83,
+      "author": "qa_engineer",
+      "node": "qa_engineer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 4,\n  \"missing_cases\": [\n    \"Пошкоджений або неповний аудіофайл форматів FLAC, MP3 або OPUS викликає помилку декодування у бібліотеці\",\n    \"Відсутній доступ на запис до файлу або теги знаходяться у файлі лише для читання (read-only tags)\",\n    \"Збій дискової системи під час запис"
+    },
+    {
+      "t": 3.83,
+      "author": "plugin_spec_team",
+      "node": "reviews@1",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 5.08,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"decision\": \"REVISE\",\n  \"comments\": [\n    \"Додайте механізм атомарного перезапису файлів (atomic file replace) у політику відновлення або опис WriteTags для запобігання втраті даних через бібліотеку lofty.\",\n    \"Обмежте паралельність обробки (bounded concurrency) у конфігурації або логіці актор"
+    },
+    {
+      "t": 5.09,
+      "author": "plugin_spec_team",
+      "node": "gate@1",
+      "route": "revise",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 6.92,
+      "author": "plugin_architect",
+      "node": "plugin_architect@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"replaygain_ebur128\",\n  \"title\": \"ReplayGain EBU R128 Analyzer\",\n  \"pipeline_stage\": \"normalize\",\n  \"summary\": \"Аналізує інтегровану гучність аудіофайлів за стандартом EBU R128 з обмеженою паралельністю та записує теги ReplayGain без перекодування за допомогою атомарного оновлення"
+    },
+    {
+      "t": 6.92,
+      "author": "plugin_spec_team",
+      "node": "spec_check@2",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 8.08,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"risks\": [\n    {\n      \"category\": \"Resource Exhaustion\",\n      \"severity\": \"medium\",\n      \"description\": \"Обробка великих файлів FLAC або OPUS при масовому виконанні AnalyzeTrack може призвести до перевищення ліміту RAM через нестабільну буферизацію декодера.\",\n      \"mitigation\": \"bounded con"
+    },
+    {
+      "t": 8.49,
+      "author": "qa_engineer",
+      "node": "qa_engineer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 4,\n  \"missing_cases\": [\n    \"Обробка пошкодженого аудіофайлу формату FLAC, MP3 або OPUS\",\n    \"Спроба запису тегів у аудіофайл із прапорцем доступу лише для читання (read-only)\",\n    \"Перевірка поведінки системи при виставленні target_lufs за межами допустимого діапазону (-70.0 до"
+    },
+    {
+      "t": 8.49,
+      "author": "plugin_spec_team",
+      "node": "reviews@2",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 9.22,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"decision\": \"APPROVE\",\n  \"comments\": []\n}"
+    },
+    {
+      "t": 9.23,
+      "author": "plugin_spec_team",
+      "node": "gate@2",
+      "route": "publish",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 9.23,
+      "author": "plugin_spec_team",
+      "node": "publish@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "# ReplayGain EBU R128 Analyzer (`replaygain_ebur128`)\n\n**Етап конвеєра:** `normalize` | **Формати:** FLAC, MP3, OPUS\n\nАналізує інтегровану гучність аудіофайлів за стандартом EBU R128 з обмеженою паралельністю та записує теги ReplayGain без перекодування за допомогою атомарного оновлення файлів.\n\n## "
+    }
+  ],
+  "llm_calls": {
+    "plugin_architect": 2,
+    "reliability_reviewer": 2,
+    "qa_engineer": 2,
+    "lead_reviewer": 2
+  },
+  "tokens": {
+    "plugin_architect": 2555,
+    "reliability_reviewer": 1784,
+    "qa_engineer": 1991,
+    "lead_reviewer": 3839
+  },
+  "seconds": 9.23
+}

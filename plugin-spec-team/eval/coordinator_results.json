@@ -1,0 +1,204 @@
+{
+  "coordinator": [
+    {
+      "id": "C1",
+      "scope": "лише тестування",
+      "repeat": 1,
+      "experts_called": [
+        "testing_expert"
+      ],
+      "llm_calls": 3,
+      "calls_by_author": {
+        "coordinator": 2,
+        "testing_expert": 1
+      },
+      "tokens": 2426,
+      "seconds": 4.21
+    },
+    {
+      "id": "C1",
+      "scope": "лише тестування",
+      "repeat": 2,
+      "experts_called": [
+        "testing_expert"
+      ],
+      "llm_calls": 3,
+      "calls_by_author": {
+        "coordinator": 2,
+        "testing_expert": 1
+      },
+      "tokens": 2529,
+      "seconds": 4.79
+    },
+    {
+      "id": "C1",
+      "scope": "лише тестування",
+      "repeat": 3,
+      "experts_called": [
+        "testing_expert"
+      ],
+      "llm_calls": 3,
+      "calls_by_author": {
+        "coordinator": 2,
+        "testing_expert": 1
+      },
+      "tokens": 2556,
+      "seconds": 4.35
+    },
+    {
+      "id": "C2",
+      "scope": "тестування + надійність",
+      "repeat": 1,
+      "experts_called": [
+        "reliability_expert",
+        "testing_expert"
+      ],
+      "llm_calls": 4,
+      "calls_by_author": {
+        "coordinator": 2,
+        "reliability_expert": 1,
+        "testing_expert": 1
+      },
+      "tokens": 4282,
+      "seconds": 6.83
+    },
+    {
+      "id": "C2",
+      "scope": "тестування + надійність",
+      "repeat": 2,
+      "experts_called": [
+        "reliability_expert",
+        "testing_expert"
+      ],
+      "llm_calls": 4,
+      "calls_by_author": {
+        "coordinator": 2,
+        "testing_expert": 1,
+        "reliability_expert": 1
+      },
+      "tokens": 4801,
+      "seconds": 8.73
+    },
+    {
+      "id": "C2",
+      "scope": "тестування + надійність",
+      "repeat": 3,
+      "experts_called": [
+        "reliability_expert",
+        "testing_expert"
+      ],
+      "llm_calls": 4,
+      "calls_by_author": {
+        "coordinator": 2,
+        "testing_expert": 1,
+        "reliability_expert": 1
+      },
+      "tokens": 4922,
+      "seconds": 6.82
+    },
+    {
+      "id": "C3",
+      "scope": "повне проєктування (усі 3 ролі)",
+      "repeat": 1,
+      "experts_called": [
+        "architecture_expert",
+        "reliability_expert",
+        "testing_expert"
+      ],
+      "llm_calls": 5,
+      "calls_by_author": {
+        "coordinator": 2,
+        "architecture_expert": 1,
+        "testing_expert": 1,
+        "reliability_expert": 1
+      },
+      "tokens": 5995,
+      "seconds": 8.93
+    },
+    {
+      "id": "C3",
+      "scope": "повне проєктування (усі 3 ролі)",
+      "repeat": 2,
+      "experts_called": [
+        "architecture_expert",
+        "reliability_expert",
+        "testing_expert"
+      ],
+      "llm_calls": 6,
+      "calls_by_author": {
+        "coordinator": 3,
+        "architecture_expert": 1,
+        "testing_expert": 1,
+        "reliability_expert": 1
+      },
+      "tokens": 8024,
+      "seconds": 13.29
+    },
+    {
+      "id": "C3",
+      "scope": "повне проєктування (усі 3 ролі)",
+      "repeat": 3,
+      "experts_called": [
+        "architecture_expert",
+        "reliability_expert",
+        "testing_expert"
+      ],
+      "llm_calls": 6,
+      "calls_by_author": {
+        "coordinator": 3,
+        "testing_expert": 1,
+        "architecture_expert": 1,
+        "reliability_expert": 1
+      },
+      "tokens": 6465,
+      "seconds": 9.56
+    }
+  ],
+  "graph": [
+    {
+      "id": "C1",
+      "scope": "лише тестування",
+      "drafts": 2,
+      "stop_reason": "approved",
+      "llm_calls": 8,
+      "calls_by_author": {
+        "plugin_architect": 2,
+        "qa_engineer": 2,
+        "reliability_reviewer": 2,
+        "lead_reviewer": 2
+      },
+      "tokens": 10194,
+      "seconds": 9.16
+    },
+    {
+      "id": "C2",
+      "scope": "тестування + надійність",
+      "drafts": 3,
+      "stop_reason": "approved",
+      "llm_calls": 12,
+      "calls_by_author": {
+        "plugin_architect": 3,
+        "qa_engineer": 3,
+        "reliability_reviewer": 3,
+        "lead_reviewer": 3
+      },
+      "tokens": 16968,
+      "seconds": 13.17
+    },
+    {
+      "id": "C3",
+      "scope": "повне проєктування (усі 3 ролі)",
+      "drafts": 3,
+      "stop_reason": "approved",
+      "llm_calls": 12,
+      "calls_by_author": {
+        "plugin_architect": 3,
+        "qa_engineer": 3,
+        "reliability_reviewer": 3,
+        "lead_reviewer": 3
+      },
+      "tokens": 17712,
+      "seconds": 22.99
+    }
+  ]
+}

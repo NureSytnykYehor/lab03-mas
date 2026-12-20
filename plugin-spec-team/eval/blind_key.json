@@ -1,0 +1,52 @@
+[
+  {
+    "label": "S01",
+    "id": "R4",
+    "system": "solo"
+  },
+  {
+    "label": "S02",
+    "id": "R2",
+    "system": "solo"
+  },
+  {
+    "label": "S03",
+    "id": "R2",
+    "system": "team"
+  },
+  {
+    "label": "S04",
+    "id": "R5",
+    "system": "team"
+  },
+  {
+    "label": "S05",
+    "id": "R3",
+    "system": "solo"
+  },
+  {
+    "label": "S06",
+    "id": "R4",
+    "system": "team"
+  },
+  {
+    "label": "S07",
+    "id": "R5",
+    "system": "solo"
+  },
+  {
+    "label": "S08",
+    "id": "R3",
+    "system": "team"
+  },
+  {
+    "label": "S09",
+    "id": "R1",
+    "system": "team"
+  },
+  {
+    "label": "S10",
+    "id": "R1",
+    "system": "solo"
+  }
+]

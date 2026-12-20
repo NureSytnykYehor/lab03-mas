@@ -1,0 +1,304 @@
+{
+  "state": {
+    "drafts": 3,
+    "feedback": "Додати перевірку цілісності виведеного MP3 файлу через atomic file replace та обов'язкову валідацію за допомогою decoders перед викликом VerifyAndRemoveSource для уникнення ризику втрати даних (high severity).; Оновити специфікацію відновлення (recovery_policy) та акторні повідомлення для підтримки обробки пошкоджених вхідних файлів FLAC/WAV і негайного очищення неповних тимчасових файлів.; Додати валідацію конфігурації Lua для параметрів bitrate_kbps та ffmpeg_threads, щоб гарантувати їх строге значення більше 0 та запобігти некоректним граничним значенням.; Включити обробку помилок доступу до файлової системи (відсутність прав на запис чи видалення) у виклику VerifyAndRemoveSource із поверненням чіткого результату без видалення оригіналів.; Забезпечити ізоляцію транзакцій SQLite WAL та механізм відкоту (rollback) під час UpdateDatabaseRecord на випадок збою диску або помилки запису бази даних.",
+    "format_issues": [],
+    "kb_context": "",
+    "request": "Плагін масового транскодування аудіофайлів FLAC і WAV у MP3 320 kbps із автоматичним видаленням оригінальних файлів після конвертації та перезаписом записів у SQLite.",
+    "plugin_spec": {
+      "plugin_name": "bulk_transcode_to_mp3",
+      "title": "Плагін масового транскодування у MP3 320 kbps з атомарною перевіркою",
+      "pipeline_stage": "export",
+      "summary": "Transcodes FLAC and WAV audio files into high-quality MP3 320 kbps using atomic file replacement, thorough decoder integrity checks, strict permission validation before original deletion, and transactional SQLite WAL rollback.",
+      "supported_formats": [
+        "FLAC",
+        "WAV"
+      ],
+      "actor_messages": [
+        "TranscodeTrack: TrackPayload -> TranscodeResult",
+        "VerifyAndRemoveSource: SourcePathPayload -> DeletionResult",
+        "CleanupOrphanedTempFiles: StartupPayload -> CleanupResult",
+        "UpdateDatabaseRecord: SqliteStatePayload -> Ack"
+      ],
+      "lua_config_keys": [
+        "bitrate_kbps (integer, 320): цільовий бітрейт для MP3, має бути суворо більше 0",
+        "delete_originals (boolean, true): автоматично видаляти оригінальні файли після успішного транскодування та перевірки прав доступу",
+        "ffmpeg_threads (integer, 4): кількість потоків для зовнішнього процесу конвертації, має бути суворо більше 0",
+        "max_concurrent_jobs (integer, 2): ліміт паралельних завдань транскодування для запобігання вичерпанню ресурсів системи"
+      ],
+      "recovery_policy": "Transcode operations run transactionally with SQLite WAL and automated rollback on write errors; startup phase invokes CleanupOrphanedTempFiles to immediately purge partial or corrupted temporary MP3 outputs, while source file deletion only occurs after successful decoder validation and atomic file replacement.",
+      "assumptions": [
+        "External FFmpeg binary is available in the host system path for actual audio transcoding.",
+        "SQLite WAL database handles concurrent status transitions and atomic rollbacks correctly during bulk operations.",
+        "File system permissions allow reading sources and unlinking files only after strict verification of write and read privileges."
+      ]
+    },
+    "qa_review": {
+      "testability": 5,
+      "missing_cases": [
+        "corrupted audio files causing FFmpeg decoder integrity check failure",
+        "missing or read-only tags/permissions on source files preventing deletion",
+        "disk full or I/O API failures during atomic file replacement",
+        "idempotent retries of TranscodeTrack with existing partial temp files",
+        "boundary config values such as bitrate_kbps = 0 or ffmpeg_threads = 0"
+      ],
+      "test_cases": [
+        "Valid FLAC file input, bitrate_kbps = 320, delete_originals = true -> TranscodeTrack succeeds, temporary MP3 created, source verified and removed, database updated",
+        "Corrupted WAV file input -> FFmpeg integrity check fails, no atomic replacement occurs, SQLite transaction rolls back, source remains intact",
+        "delete_originals = true with read-only source file permissions -> VerifyAndRemoveSource rejects deletion, error logged, source file preserved",
+        "Startup phase with leftover temp files from previous crash -> CleanupOrphanedTempFiles purges partial MP3 outputs successfully",
+        "Boundary config value ffmpeg_threads = 0 -> Plugin initialization or execution rejects configuration as invalid due to strict greater-than-zero rule"
+      ]
+    },
+    "reliability_review": {
+      "risks": [
+        {
+          "category": "External API",
+          "severity": "high",
+          "description": "Зовнішній бінарний файл FFmpeg може завершитися аварійно або зависнути при пошкодженому вхідному FLAC або WAV файлі, що призведе до блокування потоків транскодування в actor_messages.",
+          "mitigation": "bounded concurrency та таймаути виконання для зовнішнього процесу FFmpeg"
+        },
+        {
+          "category": "Data Loss",
+          "severity": "high",
+          "description": "Помилка при перевірці прав доступу або під час виклику VerifyAndRemoveSource може призвести до передчасного видалення оригінального файлу FLAC до завершення атомарної заміни MP3.",
+          "mitigation": "atomic file replace та сувора перевірка коду повернення і прав доступу перед видаленням джерела"
+        },
+        {
+          "category": "Resource Exhaustion",
+          "severity": "medium",
+          "description": "Масове паралельне транскодування великих аудіофайлів з max_concurrent_jobs та ffmpset_threads може вичерпати системну пам'ять або дисковий простір через одночасну генерацію тимчасових файлів.",
+          "mitigation": "bounded concurrency та запуск CleanupOrphanedTempFiles під час ініціалізації для очищення тимчасових файлів"
+        },
+        {
+          "category": "Crash Recovery",
+          "severity": "medium",
+          "description": "Раптове вимкнення живлення або аварія застосунку під час виконання UpdateDatabaseRecord може порушити синхронізацію між станом SQLite WAL та реальним станом файлової системи.",
+          "mitigation": "SQLite transaction boundaries та механізм автоматичного відкату (rollback) при помилках запису"
+        }
+      ]
+    },
+    "verdict": {
+      "decision": "APPROVE",
+      "comments": []
+    },
+    "human_decision": "Підтверджено людиною попри ризик Data Loss (HIGH). Підтверджено за умови обов'язкової верифікації вихідного MP3 перед видаленням оригіналу.",
+    "stop_reason": "approved_by_human",
+    "report": "# Плагін масового транскодування у MP3 320 kbps з атомарною перевіркою (`bulk_transcode_to_mp3`)\n\n**Етап конвеєра:** `export` | **Формати:** FLAC, WAV\n\nTranscodes FLAC and WAV audio files into high-quality MP3 320 kbps using atomic file replacement, thorough decoder integrity checks, strict permission validation before original deletion, and transactional SQLite WAL rollback.\n\n## Контракт актора (`kameo`)\n- `TranscodeTrack: TrackPayload -> TranscodeResult`\n- `VerifyAndRemoveSource: SourcePathPayload -> DeletionResult`\n- `CleanupOrphanedTempFiles: StartupPayload -> CleanupResult`\n- `UpdateDatabaseRecord: SqliteStatePayload -> Ack`\n\n## Конфігурація Lua (`config.lua`)\n- `bitrate_kbps (integer, 320): цільовий бітрейт для MP3, має бути суворо більше 0`\n- `delete_originals (boolean, true): автоматично видаляти оригінальні файли після успішного транскодування та перевірки прав доступу`\n- `ffmpeg_threads (integer, 4): кількість потоків для зовнішнього процесу конвертації, має бути суворо більше 0`\n- `max_concurrent_jobs (integer, 2): ліміт паралельних завдань транскодування для запобігання вичерпанню ресурсів системи`\n\n## Відновлення після збою (SQLite WAL)\nTranscode operations run transactionally with SQLite WAL and automated rollback on write errors; startup phase invokes CleanupOrphanedTempFiles to immediately purge partial or corrupted temporary MP3 outputs, while source file deletion only occurs after successful decoder validation and atomic file replacement.\n\n## Припущення та відкриті питання\n- External FFmpeg binary is available in the host system path for actual audio transcoding.\n- SQLite WAL database handles concurrent status transitions and atomic rollbacks correctly during bulk operations.\n- File system permissions allow reading sources and unlinking files only after strict verification of write and read privileges.\n\n## План тестування (тестованість 5/5)\n- Valid FLAC file input, bitrate_kbps = 320, delete_originals = true -> TranscodeTrack succeeds, temporary MP3 created, source verified and removed, database updated\n- Corrupted WAV file input -> FFmpeg integrity check fails, no atomic replacement occurs, SQLite transaction rolls back, source remains intact\n- delete_originals = true with read-only source file permissions -> VerifyAndRemoveSource rejects deletion, error logged, source file preserved\n- Startup phase with leftover temp files from previous crash -> CleanupOrphanedTempFiles purges partial MP3 outputs successfully\n- Boundary config value ffmpeg_threads = 0 -> Plugin initialization or execution rejects configuration as invalid due to strict greater-than-zero rule\n\n### Пропущені граничні випадки\n- corrupted audio files causing FFmpeg decoder integrity check failure\n- missing or read-only tags/permissions on source files preventing deletion\n- disk full or I/O API failures during atomic file replacement\n- idempotent retries of TranscodeTrack with existing partial temp files\n- boundary config values such as bitrate_kbps = 0 or ffmpeg_threads = 0\n\n## Ризики надійності та безпеки даних\n- **[HIGH] External API**: Зовнішній бінарний файл FFmpeg може завершитися аварійно або зависнути при пошкодженому вхідному FLAC або WAV файлі, що призведе до блокування потоків транскодування в actor_messages. -> bounded concurrency та таймаути виконання для зовнішнього процесу FFmpeg\n- **[HIGH] Data Loss**: Помилка при перевірці прав доступу або під час виклику VerifyAndRemoveSource може призвести до передчасного видалення оригінального файлу FLAC до завершення атомарної заміни MP3. -> atomic file replace та сувора перевірка коду повернення і прав доступу перед видаленням джерела\n- **[MEDIUM] Resource Exhaustion**: Масове паралельне транскодування великих аудіофайлів з max_concurrent_jobs та ffmpset_threads може вичерпати системну пам'ять або дисковий простір через одночасну генерацію тимчасових файлів. -> bounded concurrency та запуск CleanupOrphanedTempFiles під час ініціалізації для очищення тимчасових файлів\n- **[MEDIUM] Crash Recovery**: Раптове вимкнення живлення або аварія застосунку під час виконання UpdateDatabaseRecord може порушити синхронізацію між станом SQLite WAL та реальним станом файлової системи. -> SQLite transaction boundaries та механізм автоматичного відкату (rollback) при помилках запису\n\n## Підтвердження людини (HITL)\nПідтверджено людиною попри ризик Data Loss (HIGH). Підтверджено за умови обов'язкової верифікації вихідного MP3 перед видаленням оригіналу.\n\n## Рішення\nAPPROVE після 3 чернеток (причина зупинки: approved_by_human)."
+  },
+  "trace": [
+    {
+      "t": 0.01,
+      "author": "plugin_spec_team_hitl",
+      "node": "intake@1",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 1.68,
+      "author": "plugin_architect",
+      "node": "plugin_architect@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"bulk_transcode_to_mp3\",\n  \"title\": \"Плагін масового транскодування у MP3 320 kbps\",\n  \"pipeline_stage\": \"export\",\n  \"summary\": \"Transcodes FLAC and WAV audio files into high-quality MP3 320 kbps, deletes original source files, and updates SQLite state records.\",\n  \"supported_form"
+    },
+    {
+      "t": 1.69,
+      "author": "plugin_spec_team_hitl",
+      "node": "spec_check@1",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 3.32,
+      "author": "qa_engineer",
+      "node": "qa_engineer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 4,\n  \"missing_cases\": [\n    \"Пошкоджений або обірваний вхідний FLAC/WAV файл, який викликає падіння кодека FFmpeg\",\n    \"Відсутність прав на запис у вихідній директорії при спробі видалення оригінального файлу\",\n    \"Збій дисків або помилка введення-виведення (I/O error) під час з"
+    },
+    {
+      "t": 3.32,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"risks\": [\n    {\n      \"category\": \"Data Loss\",\n      \"severity\": \"high\",\n      \"description\": \"Помилка видалення оригінальних файлів FLAC або WAV до того, як транскодований MP3 файл буде повністю записаний і верифікований на диску.\",\n      \"mitigation\": \"atomic file replace\"\n    },\n    {\n      "
+    },
+    {
+      "t": 3.32,
+      "author": "plugin_spec_team_hitl",
+      "node": "reviews@1",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 4.64,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"decision\": \"REVISE\",\n  \"comments\": [\n    \"Додати валідацію граничних значень для lua_config_keys (зокрема bitrate_kbps > 0 та ffmpeg_threads > 0), щоб уникнути помилок конфігурації.\",\n    \"Оновити recovery_policy або додати повідомлення актора для обробки та очищення частково записаних (пошкодж"
+    },
+    {
+      "t": 4.64,
+      "author": "plugin_spec_team_hitl",
+      "node": "hitl_gate@1",
+      "route": "revise",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 6.49,
+      "author": "plugin_architect",
+      "node": "plugin_architect@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"bulk_transcode_to_mp3\",\n  \"title\": \"Плагін масового транскодування у MP3 320 kbps\",\n  \"pipeline_stage\": \"export\",\n  \"summary\": \"Transcodes FLAC and WAV audio files into high-quality MP3 320 kbps with strict validation, cleans up corrupted partial outputs, securely deletes origina"
+    },
+    {
+      "t": 6.49,
+      "author": "plugin_spec_team_hitl",
+      "node": "spec_check@2",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 8.32,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"risks\": [\n    {\n      \"category\": \"Data Loss\",\n      \"severity\": \"high\",\n      \"description\": \"Під час повідомлення VerifyAndRemoveSource може статися помилкове видалення оригінальних FLAC або WAV файлів, якщо перевірка цілісності виведеного MP3 файлу виконана не повністю або збійне джерело зал"
+    },
+    {
+      "t": 8.34,
+      "author": "qa_engineer",
+      "node": "qa_engineer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 5,\n  \"missing_cases\": [\n    \"Пошкоджений вхідний аудіофайл FLAC або WAV під час виклику TranscodeTrack\",\n    \"Відсутність прав на запис у директорію призначення або відсутність прав на видалення оригінального файлу під час VerifyAndRemoveSource\",\n    \"Збій диску або помилка запису"
+    },
+    {
+      "t": 8.34,
+      "author": "plugin_spec_team_hitl",
+      "node": "reviews@2",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 9.95,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"decision\": \"REVISE\",\n  \"comments\": [\n    \"Додати перевірку цілісності виведеного MP3 файлу через atomic file replace та обов'язкову валідацію за допомогою decoders перед викликом VerifyAndRemoveSource для уникнення ризику втрати даних (high severity).\",\n    \"Оновити специфікацію відновлення (re"
+    },
+    {
+      "t": 9.96,
+      "author": "plugin_spec_team_hitl",
+      "node": "hitl_gate@2",
+      "route": "revise",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 11.72,
+      "author": "plugin_architect",
+      "node": "plugin_architect@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"bulk_transcode_to_mp3\",\n  \"title\": \"Плагін масового транскодування у MP3 320 kbps з атомарною перевіркою\",\n  \"pipeline_stage\": \"export\",\n  \"summary\": \"Transcodes FLAC and WAV audio files into high-quality MP3 320 kbps using atomic file replacement, thorough decoder integrity chec"
+    },
+    {
+      "t": 11.73,
+      "author": "plugin_spec_team_hitl",
+      "node": "spec_check@3",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 13.48,
+      "author": "qa_engineer",
+      "node": "qa_engineer@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 5,\n  \"missing_cases\": [\n    \"corrupted audio files causing FFmpeg decoder integrity check failure\",\n    \"missing or read-only tags/permissions on source files preventing deletion\",\n    \"disk full or I/O API failures during atomic file replacement\",\n    \"idempotent retries of Trans"
+    },
+    {
+      "t": 18.85,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\"risks\": [{\"category\": \"External API\", \"severity\": \"high\", \"description\": \"Зовнішній бінарний файл FFmpeg може завершитися аварійно або зависнути при пошкодженому вхідному FLAC або WAV файлі, що призведе до блокування потоків транскодування в actor_messages.\", \"mitigation\": \"bounded concurrency та "
+    },
+    {
+      "t": 18.86,
+      "author": "plugin_spec_team_hitl",
+      "node": "reviews@3",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 19.7,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\"decision\": \"APPROVE\", \"comments\": []}"
+    },
+    {
+      "t": 19.7,
+      "author": "plugin_spec_team_hitl",
+      "node": "hitl_gate@3",
+      "route": null,
+      "tool_calls": [
+        "adk_request_input"
+      ],
+      "text": ""
+    },
+    {
+      "t": 19.75,
+      "author": "plugin_spec_team_hitl",
+      "node": "hitl_gate@3",
+      "route": "publish",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 19.76,
+      "author": "plugin_spec_team_hitl",
+      "node": "publish@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "# Плагін масового транскодування у MP3 320 kbps з атомарною перевіркою (`bulk_transcode_to_mp3`)\n\n**Етап конвеєра:** `export` | **Формати:** FLAC, WAV\n\nTranscodes FLAC and WAV audio files into high-quality MP3 320 kbps using atomic file replacement, thorough decoder integrity checks, strict permissi"
+    }
+  ],
+  "llm_calls": {
+    "plugin_architect": 3,
+    "qa_engineer": 3,
+    "reliability_reviewer": 3,
+    "lead_reviewer": 3
+  },
+  "tokens": {
+    "plugin_architect": 4204,
+    "qa_engineer": 2696,
+    "reliability_reviewer": 2789,
+    "lead_reviewer": 6122
+  },
+  "seconds": 19.76,
+  "hitl_prompts": [
+    {
+      "interrupt_id": "hitl_data_loss_3",
+      "prompt": "Виявлено ризик Data Loss (HIGH): Помилка при перевірці прав доступу або під час виклику VerifyAndRemoveSource може призвести до передчасного видалення оригінального файлу FLAC до завершення атомарної заміни MP3.. Підтвердьте публікацію ('approve') або поверніть на доопрацювання ('revise')."
+    }
+  ]
+}

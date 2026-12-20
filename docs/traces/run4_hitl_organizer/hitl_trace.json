@@ -1,0 +1,294 @@
+{
+  "state": {
+    "drafts": 3,
+    "feedback": "Додати обробку пошкоджених аудіофайлів FLAC та інших форматів під час читання через lofty до recovery_policy; Описати стратегію обробки відсутності обов'язкових тегів (title, artist) у recovery_policy; Додати механізм обробки помилок запису на диск через відсутність прав доступу в recovery_policy; Включити перевірку граничних значень довжини шляху ОС для path_template до recovery_policy; Доповнити actor_messages або recovery_policy гарантіями ідемпотентності для повторних викликів OrganizeTrack з однаковим TrackId",
+    "format_issues": [],
+    "kb_context": "",
+    "request": "Плагін організації та перейменування файлів музичної бібліотеки у структуру директорій Artist/Year - Album/Track - Title за шаблоном із Lua-конфігурації з оновленням шляхів у SQLite.",
+    "plugin_spec": {
+      "plugin_name": "organize_file_structure",
+      "title": "Організація та перейменування файлів бібліотеки",
+      "pipeline_stage": "organize",
+      "summary": "Організовує та перейменовує аудіофайли у структуру Artist/Year - Album/Track - Title на основі шаблону з Lua-конфігурації з оновленням шляхів у SQLite WAL та захистом від race conditions.",
+      "supported_formats": [
+        "FLAC",
+        "MP3",
+        "M4A",
+        "OPUS",
+        "WAV",
+        "ALAC"
+      ],
+      "actor_messages": [
+        "OrganizeTrack: TrackId -> Result<FilePath, String>",
+        "PreviewPath: TrackId -> Result<String, String>",
+        "BatchOrganize: Vec<TrackId> -> Result<BatchResult, String>",
+        "ValidateMetadata: TrackId -> Result<MetadataStatus, String>"
+      ],
+      "lua_config_keys": [
+        "path_template (string, \"{artist}/{year} - {album}/{track} - {title}\"): шаблон побудови шляху файлу",
+        "replace_invalid_chars (boolean, true): замінювати недопустимі символи у файловій системі",
+        "create_missing_directories (boolean, true): створювати відсутні директорії автоматично",
+        "sanitize_path_traversal (boolean, true): блокувати спроби виходу за межі базової директорії бібліотеки через теги"
+      ],
+      "recovery_policy": "Ідемпотентне відновлення після збоїв гарантує, що повторні виклики OrganizeTrack з однаковим TrackId безпечно перевіряють поточний шлях на диску: якщо файл вже існує за цільовим шляхом і має коректні метадані, операція завершується успішно без дублювання. Під час читання через lofty пошкоджені аудіофайли (включно з FLAC та іншими) перехоплюються, а трек позначається статусом помилки у SQLite WAL без падіння актора. У разі відсутності обов'язкових тегів (title, artist) файл пропускається з фіксацією помилки валідації. Помилки запису на диск через відсутність прав доступу викликають негайний відкат транзакції SQLite WAL із переведенням треку в статус помилки доступу. Перед переміщенням виконується перевірка граничних значень довжини шляху ОС для сформованого path_template, а атомарні операції перейменування та тимчасові файли гарантують цілісність даних.",
+      "assumptions": [
+        "Таблиця треків у SQLite містить поля для артиста, року, альбому, номера треку, назви та поточного шляху файлу",
+        "Модуль lofty забезпечує коректне читання тегів для підтримуваних форматів у разі потреби валідації",
+        "Контекст виконання Lua надає доступ до бібліотеки mlua із попередньо завантаженими параметрами конфігурації"
+      ]
+    },
+    "qa_review": {
+      "testability": 5,
+      "missing_cases": [
+        "Пошкоджені аудіофайли FLAC та MP3 з битими заголовками під час виклику OrganizeTrack",
+        "Файли з відсутніми обов'язковими тегами title або artist",
+        "Спроби path traversal через спеціальні символи в тегах (наприклад, ../../etc/passwd)",
+        "Ідемпотентні повторні виклики OrganizeTrack для вже переміщених і коректно названих файлів",
+        "Помилки запису на диск через відсутність прав доступу або повне заповнення диска (Disk Full)",
+        "Граничні значення довжини шляху файлової системи (перевищення MAX_PATH у Windows або NAME_MAX у Linux)"
+      ],
+      "test_cases": [
+        "OrganizeTrack з валідними тегами та існуючим FLAC файлом -> Успішне переміщення у структуру Artist/Year - Album/Track - Title та оновлення SQLite WAL",
+        "OrganizeTrack з відсутнім обов'язковим тегом artist -> Пропуск файлу та фіксація помилки валідації у SQLite WAL без збою актора",
+        "PreviewPath з тегами, що містять спробу path traversal (sanitize_path_traversal = true) -> Повернення помилки безпеки без зміни файлової системи",
+        "Повторний виклик OrganizeTrack для треку, який вже знаходиться за цільовим шляхом -> Ідемпотентне успішне завершення без дублювання файлу",
+        "OrganizeTrack при відсутності прав доступу на цільову директорію -> Відкат SQLite WAL транзакції та встановлення статусу помилки доступу",
+        "OrganizeTrack згенерував шлях, що перевищує максимальну довжину шляху ОС -> Повернення помилки граничного значення конфігурації без пошкодження даних"
+      ]
+    },
+    "reliability_review": {
+      "risks": [
+        {
+          "category": "Input Injection",
+          "severity": "high",
+          "description": "Зловмисно сформовані теги (наприклад, artist або title з послідовностями шляху типу '../../') у підтримуваних формати FLAC або MP3 можуть призвести до виходу за межі базової директорії бібліотеки та перезапису довільних системних файлів під час застосування path_template.",
+          "mitigation": "path/tag sanitization із примусовою перевіркою прапорця sanitize_path_traversal та канонізацією шляхів через std::path::Path::canonicalize перед виконанням файлових операцій."
+        },
+        {
+          "category": "Data Loss",
+          "severity": "medium",
+          "description": "Під час виконання BatchOrganize для великих колекцій FLAC або MP3 файлів раптове вимкнення живлення або падіння процесу в момент переміщення файлів між різними файловими системами (коли неможливо зробити швидкий rename) може призвести до втрати аудіоданих.",
+          "mitigation": "temp files та atomic file replace: копіювання у тимчасовий файл у цільовій директорії з наступним системним перейменуванням (rename) та оновленням SQLite транзакції."
+        },
+        {
+          "category": "Race Condition",
+          "severity": "medium",
+          "description": "Паралельні виклики OrganizeTrack та BatchOrganize для треків, що належать до одного альбому, можуть спричинити конфлікт під час одночасного створення директорій через create_missing_directories або дублювання шляхів у SQLite WAL.",
+          "mitigation": "SQLite transaction boundaries з використанням блокування рівня рядків та bounded concurrency для операцій створення директорій на диску."
+        },
+        {
+          "category": "Resource Exhaustion",
+          "severity": "low",
+          "description": "Обробка масивних списків треків у повідомленні BatchOrganize може вичерпати доступні файлові дескриптори ОС або пам'ять актора при одночасному завантаженні метаданих через lofty для форматів на кшталт FLAC або M4A.",
+          "mitigation": "bounded concurrency з обробкою пачок (chunking) та rate limiting для паралельних задач усередині kameo актора."
+        }
+      ]
+    },
+    "verdict": {
+      "decision": "APPROVE",
+      "comments": []
+    },
+    "stop_reason": "approved",
+    "report": "# Організація та перейменування файлів бібліотеки (`organize_file_structure`)\n\n**Етап конвеєра:** `organize` | **Формати:** FLAC, MP3, M4A, OPUS, WAV, ALAC\n\nОрганізовує та перейменовує аудіофайли у структуру Artist/Year - Album/Track - Title на основі шаблону з Lua-конфігурації з оновленням шляхів у SQLite WAL та захистом від race conditions.\n\n## Контракт актора (`kameo`)\n- `OrganizeTrack: TrackId -> Result<FilePath, String>`\n- `PreviewPath: TrackId -> Result<String, String>`\n- `BatchOrganize: Vec<TrackId> -> Result<BatchResult, String>`\n- `ValidateMetadata: TrackId -> Result<MetadataStatus, String>`\n\n## Конфігурація Lua (`config.lua`)\n- `path_template (string, \"{artist}/{year} - {album}/{track} - {title}\"): шаблон побудови шляху файлу`\n- `replace_invalid_chars (boolean, true): замінювати недопустимі символи у файловій системі`\n- `create_missing_directories (boolean, true): створювати відсутні директорії автоматично`\n- `sanitize_path_traversal (boolean, true): блокувати спроби виходу за межі базової директорії бібліотеки через теги`\n\n## Відновлення після збою (SQLite WAL)\nІдемпотентне відновлення після збоїв гарантує, що повторні виклики OrganizeTrack з однаковим TrackId безпечно перевіряють поточний шлях на диску: якщо файл вже існує за цільовим шляхом і має коректні метадані, операція завершується успішно без дублювання. Під час читання через lofty пошкоджені аудіофайли (включно з FLAC та іншими) перехоплюються, а трек позначається статусом помилки у SQLite WAL без падіння актора. У разі відсутності обов'язкових тегів (title, artist) файл пропускається з фіксацією помилки валідації. Помилки запису на диск через відсутність прав доступу викликають негайний відкат транзакції SQLite WAL із переведенням треку в статус помилки доступу. Перед переміщенням виконується перевірка граничних значень довжини шляху ОС для сформованого path_template, а атомарні операції перейменування та тимчасові файли гарантують цілісність даних.\n\n## Припущення та відкриті питання\n- Таблиця треків у SQLite містить поля для артиста, року, альбому, номера треку, назви та поточного шляху файлу\n- Модуль lofty забезпечує коректне читання тегів для підтримуваних форматів у разі потреби валідації\n- Контекст виконання Lua надає доступ до бібліотеки mlua із попередньо завантаженими параметрами конфігурації\n\n## План тестування (тестованість 5/5)\n- OrganizeTrack з валідними тегами та існуючим FLAC файлом -> Успішне переміщення у структуру Artist/Year - Album/Track - Title та оновлення SQLite WAL\n- OrganizeTrack з відсутнім обов'язковим тегом artist -> Пропуск файлу та фіксація помилки валідації у SQLite WAL без збою актора\n- PreviewPath з тегами, що містять спробу path traversal (sanitize_path_traversal = true) -> Повернення помилки безпеки без зміни файлової системи\n- Повторний виклик OrganizeTrack для треку, який вже знаходиться за цільовим шляхом -> Ідемпотентне успішне завершення без дублювання файлу\n- OrganizeTrack при відсутності прав доступу на цільову директорію -> Відкат SQLite WAL транзакції та встановлення статусу помилки доступу\n- OrganizeTrack згенерував шлях, що перевищує максимальну довжину шляху ОС -> Повернення помилки граничного значення конфігурації без пошкодження даних\n\n### Пропущені граничні випадки\n- Пошкоджені аудіофайли FLAC та MP3 з битими заголовками під час виклику OrganizeTrack\n- Файли з відсутніми обов'язковими тегами title або artist\n- Спроби path traversal через спеціальні символи в тегах (наприклад, ../../etc/passwd)\n- Ідемпотентні повторні виклики OrganizeTrack для вже переміщених і коректно названих файлів\n- Помилки запису на диск через відсутність прав доступу або повне заповнення диска (Disk Full)\n- Граничні значення довжини шляху файлової системи (перевищення MAX_PATH у Windows або NAME_MAX у Linux)\n\n## Ризики надійності та безпеки даних\n- **[HIGH] Input Injection**: Зловмисно сформовані теги (наприклад, artist або title з послідовностями шляху типу '../../') у підтримуваних формати FLAC або MP3 можуть призвести до виходу за межі базової директорії бібліотеки та перезапису довільних системних файлів під час застосування path_template. -> path/tag sanitization із примусовою перевіркою прапорця sanitize_path_traversal та канонізацією шляхів через std::path::Path::canonicalize перед виконанням файлових операцій.\n- **[MEDIUM] Data Loss**: Під час виконання BatchOrganize для великих колекцій FLAC або MP3 файлів раптове вимкнення живлення або падіння процесу в момент переміщення файлів між різними файловими системами (коли неможливо зробити швидкий rename) може призвести до втрати аудіоданих. -> temp files та atomic file replace: копіювання у тимчасовий файл у цільовій директорії з наступним системним перейменуванням (rename) та оновленням SQLite транзакції.\n- **[MEDIUM] Race Condition**: Паралельні виклики OrganizeTrack та BatchOrganize для треків, що належать до одного альбому, можуть спричинити конфлікт під час одночасного створення директорій через create_missing_directories або дублювання шляхів у SQLite WAL. -> SQLite transaction boundaries з використанням блокування рівня рядків та bounded concurrency для операцій створення директорій на диску.\n- **[LOW] Resource Exhaustion**: Обробка масивних списків треків у повідомленні BatchOrganize може вичерпати доступні файлові дескриптори ОС або пам'ять актора при одночасному завантаженні метаданих через lofty для форматів на кшталт FLAC або M4A. -> bounded concurrency з обробкою пачок (chunking) та rate limiting для паралельних задач усередині kameo актора.\n\n## Рішення\nAPPROVE після 3 чернеток (причина зупинки: approved)."
+  },
+  "trace": [
+    {
+      "t": 0.01,
+      "author": "plugin_spec_team_hitl",
+      "node": "intake@1",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 2.33,
+      "author": "plugin_architect",
+      "node": "plugin_architect@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"organize_file_structure\",\n  \"title\": \"Організація та перейменування файлів бібліотеки\",\n  \"pipeline_stage\": \"organize\",\n  \"summary\": \"Організовує та перейменовує аудіофайли у структуру Artist/Year - Album/Track - Title на основі шаблону з Lua-конфігурації з оновленням шляхів у SQ"
+    },
+    {
+      "t": 2.33,
+      "author": "plugin_spec_team_hitl",
+      "node": "spec_check@1",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 3.81,
+      "author": "qa_engineer",
+      "node": "qa_engineer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 4,\n  \"missing_cases\": [\n    \"Передано пошкоджений аудіофайл, який не може бути прочитаний бібліотекою lofty\",\n    \"Файл тегів не містить обов'язкових метаданих для побудови шляху (Artist, Title тощо)\",\n    \"Цільова директорія на дисковій системі є доступною лише для читання (disk/"
+    },
+    {
+      "t": 4.55,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"risks\": [\n    {\n      \"category\": \"Data Loss\",\n      \"severity\": \"high\",\n      \"description\": \"Під час виконання BatchOrganize з великою кількістю файлів у форматах FLAC, MP3, M4A, OPUS, WAV або ALAC може виникнути частковий збій запису на диск, що призведе до розсинхронізації між станом файлов"
+    },
+    {
+      "t": 4.56,
+      "author": "plugin_spec_team_hitl",
+      "node": "reviews@1",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 5.75,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"decision\": \"REVISE\",\n  \"comments\": [\n    \"Додати конфігураційний ключ у lua_config_keys для захисту від Path Traversal через санітизацію тегів та шляхів.\",\n    \"Оновити policy відновлення (recovery_policy) для обробки часткових збоїв BatchOrganize за допомогою транзакцій SQLite та тимчасових фа"
+    },
+    {
+      "t": 5.76,
+      "author": "plugin_spec_team_hitl",
+      "node": "hitl_gate@1",
+      "route": "revise",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 7.7,
+      "author": "plugin_architect",
+      "node": "plugin_architect@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"organize_file_structure\",\n  \"title\": \"Організація та перейменування файлів бібліотеки\",\n  \"pipeline_stage\": \"organize\",\n  \"summary\": \"Організовує та перейменовує аудіофайли у структуру Artist/Year - Album/Track - Title на основі шаблону з Lua-конфігурації з оновленням шляхів у SQ"
+    },
+    {
+      "t": 7.7,
+      "author": "plugin_spec_team_hitl",
+      "node": "spec_check@2",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 9.11,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"risks\": [\n    {\n      \"category\": \"Data Loss\",\n      \"severity\": \"high\",\n      \"description\": \"Під час виконання BatchOrganize для форматів FLAC, MP3, M4A, OPUS, WAV, ALAC може статися частковий перезапис або втрата файлу на диск у разі раптового збою живлення чи зависання kameo актора до завер"
+    },
+    {
+      "t": 9.56,
+      "author": "qa_engineer",
+      "node": "qa_engineer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 5,\n  \"missing_cases\": [\n    \"Обробка пошкоджених аудіофайлів (corrupted audio files) для формату FLAC під час читання метаданих через lofty\",\n    \"Відсутність обов'язкових тегів (наприклад, title або artist) у вхідному файлі\",\n    \"Помилка запису на диск через відсутність прав дос"
+    },
+    {
+      "t": 9.56,
+      "author": "plugin_spec_team_hitl",
+      "node": "reviews@2",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 10.71,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"decision\": \"REVISE\",\n  \"comments\": [\n    \"Додати обробку пошкоджених аудіофайлів FLAC та інших форматів під час читання через lofty до recovery_policy\",\n    \"Описати стратегію обробки відсутності обов'язкових тегів (title, artist) у recovery_policy\",\n    \"Додати механізм обробки помилок запису "
+    },
+    {
+      "t": 10.71,
+      "author": "plugin_spec_team_hitl",
+      "node": "hitl_gate@2",
+      "route": "revise",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 12.86,
+      "author": "plugin_architect",
+      "node": "plugin_architect@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"organize_file_structure\",\n  \"title\": \"Організація та перейменування файлів бібліотеки\",\n  \"pipeline_stage\": \"organize\",\n  \"summary\": \"Організовує та перейменовує аудіофайли у структуру Artist/Year - Album/Track - Title на основі шаблону з Lua-конфігурації з оновленням шляхів у SQ"
+    },
+    {
+      "t": 12.87,
+      "author": "plugin_spec_team_hitl",
+      "node": "spec_check@3",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 14.77,
+      "author": "qa_engineer",
+      "node": "qa_engineer@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 5,\n  \"missing_cases\": [\n    \"Пошкоджені аудіофайли FLAC та MP3 з битими заголовками під час виклику OrganizeTrack\",\n    \"Файли з відсутніми обов'язковими тегами title або artist\",\n    \"Спроби path traversal через спеціальні символи в тегах (наприклад, ../../etc/passwd)\",\n    \"Ідем"
+    },
+    {
+      "t": 15.24,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"risks\": [\n    {\n      \"category\": \"Input Injection\",\n      \"severity\": \"high\",\n      \"description\": \"Зловмисно сформовані теги (наприклад, artist або title з послідовностями шляху типу '../../') у підтримуваних формати FLAC або MP3 можуть призвести до виходу за межі базової директорії бібліотек"
+    },
+    {
+      "t": 15.25,
+      "author": "plugin_spec_team_hitl",
+      "node": "reviews@3",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 15.9,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"decision\": \"APPROVE\",\n  \"comments\": []\n}"
+    },
+    {
+      "t": 15.91,
+      "author": "plugin_spec_team_hitl",
+      "node": "hitl_gate@3",
+      "route": "publish",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 15.91,
+      "author": "plugin_spec_team_hitl",
+      "node": "publish@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "# Організація та перейменування файлів бібліотеки (`organize_file_structure`)\n\n**Етап конвеєра:** `organize` | **Формати:** FLAC, MP3, M4A, OPUS, WAV, ALAC\n\nОрганізовує та перейменовує аудіофайли у структуру Artist/Year - Album/Track - Title на основі шаблону з Lua-конфігурації з оновленням шляхів у"
+    }
+  ],
+  "llm_calls": {
+    "plugin_architect": 3,
+    "qa_engineer": 3,
+    "reliability_reviewer": 3,
+    "lead_reviewer": 3
+  },
+  "tokens": {
+    "plugin_architect": 4771,
+    "qa_engineer": 3444,
+    "reliability_reviewer": 3567,
+    "lead_reviewer": 7449
+  },
+  "seconds": 15.92,
+  "hitl_prompts": []
+}

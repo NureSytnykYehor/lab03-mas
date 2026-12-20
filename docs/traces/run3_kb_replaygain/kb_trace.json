@@ -1,0 +1,313 @@
+{
+  "state": {
+    "drafts": 3,
+    "feedback": "Додати обробку пошкоджених аудіофайлів форматів FLAC, MP3 та OPUS у recovery_policy для уникнення падіння під час AnalyzeTrack.; Включити перевірку прав доступу (read-only файли) до actor_messages для WriteTags.; Додати валідацію граничних значень та виходу за межі діапазону для target_lufs (-50.0 до 0.0) у lua_config_keys.; Забезпечити ідемпотентність та обробку збоїв атомарної заміни файлів у політиці відновлення (recovery_policy).; Додати механізм обробки помилок бази даних SQLite WAL при паралельному розрахунку write_album_gain.",
+    "format_issues": [],
+    "kb_context": "Ось перевірені факти про архітектуру `music-manager`, отримані з бази знань:\n\n* Координатор (`Coordinator`) є центральним актором системи, який супроводжує кожен трек від його виявлення до кінця конвеєра [[Координатор#Координатор]].\n* Для побудови асинхронних відмовостійких акторів використовується бібліотека `kameo` (версія 0.20) на базі `Tokio`, де актор реалізує трейт `Actor`, а повідомлення — трейт `Message<T>` з методом `handle` [[Модель акторів#Що таке kameo?]].\n* Плагіни обробки (`ProcessingPlugin`) відповідають за виконання одного конкретного етапу конвеєра над треком [[Плагіни#Плагіни]].\n* Координатор зберігає упорядкований список етапів конвеєра `pipeline_steps` (налаштовується через конфігурацію Lua) та реєстр плагінів `registered_plugins` (словник «назва етапу -> посилання на актора») [[Координатор#Що зберігає координатор?]].\n* Плагін реєструється в системі автоматично, коли під час старту надсилає актору-координатору повідомлення `RegisterPlugin` [[Координатор#Що зберігає координатор?]].",
+    "request": "Плагін ReplayGain (EBU R128) для аналізу гучності аудіофайлів FLAC, MP3 і OPUS та запису відповідних тегів без перекодування.",
+    "plugin_spec": {
+      "plugin_name": "replaygain_ebu_r128",
+      "title": "Плагін ReplayGain EBU R128",
+      "pipeline_stage": "normalize",
+      "summary": "Аналізує гучність аудіофайлів за стандартом EBU R128 без перекодування та записує теги через атомарну заміну файлів з безпечною обробкою транзакцій SQLite WAL.",
+      "supported_formats": [
+        "FLAC",
+        "MP3",
+        "OPUS"
+      ],
+      "actor_messages": [
+        "AnalyzeTrack: TrackPath -> ReplayGainResult",
+        "WriteTags: TrackPathWithPermissions -> OperationStatus",
+        "RegisterPlugin: PluginMetadata -> Ack"
+      ],
+      "lua_config_keys": [
+        "target_lufs (number, -23.0): цільовий показник інтегральної гучності за EBU R128 з обовковою валідацією діапазону від -50.0 до 0.0",
+        "max_concurrent_analysis (integer, 4): максимальна кількість паралельних завдань аналізу аудіо для запобігання вичерпанню пам'яті",
+        "write_album_gain (boolean, true): чи розраховувати та записувати теги альбому з ізоляцією транзакцій SQLite"
+      ],
+      "recovery_policy": "У разі збою через пошкоджені аудіофайли, відсутність прав доступу або помилки паралельних транзакцій SQLite WAL, операція безпечно відкочується без падіння конвеєра, пошкоджені потоки логуються як помилки аналізу, а атомарна заміна файлів гарантує ідемпотентність та збереження оригінального файлу через використання тимчасового файлу з подальшим перейменуванням.",
+      "assumptions": [
+        "Бібліотека lofty підтримує атомарний перезапис тегів через тимчасові файли для всіх цільових форматів.",
+        "База даних SQLite у режимі WAL забезпечує достатній рівень ізоляції для безпечного паралельного оновлення даних альбому."
+      ]
+    },
+    "qa_review": {
+      "testability": 4,
+      "missing_cases": [
+        "Пошкоджені або нульові аудіофайли для форматів FLAC, MP3, OPUS під час виклику AnalyzeTrack",
+        "Спроба запису тегів WriteTags для файлів із відсутніми або лише для читання правами доступу",
+        "Конфлікти паралельних транзакцій SQLite WAL та блокування бази даних під час оновлення album_gain",
+        "Ідемпотентні повторні спроби (retries) для перерваних операцій атомарної заміни через тимчасові файли",
+        "Перевірка граничних значень target_lufs за межами допустимого діапазону від -50.0 до 0.0"
+      ],
+      "test_cases": [
+        "AnalyzeTrack: TrackPath з валідним FLAC файлом та target_lufs = -23.0 -> Повертає ReplayGainResult з обчисленими значеннями інтегральної гучності без пошкодження оригінального файлу",
+        "WriteTags: TrackPathWithPermissions з відсутніми правами запису на MP3 файл -> Повертає OperationStatus з помилкою доступу та безпечно відкочує транзакцію без зміни файлу",
+        "RegisterPlugin: PluginMetadata з коректною конфігурацією -> Потверджує реєстрацію через Ack та ініціалізує SQLite WAL базу даних",
+        "AnalyzeTrack: TrackPath із пошкодженим OPUS файлом -> Логує помилку аналізу, запобігає падінню конвеєра та коректно завершує потік обробки",
+        "WriteTags: TrackPathWithPermissions з write_album_gain = true та паралельними викликами -> Успішно записує теги альбому з ізоляцією SQLite WAL без конфліктів блокування"
+      ]
+    },
+    "reliability_review": {
+      "risks": [
+        {
+          "category": "Data Loss",
+          "severity": "high",
+          "description": "Під час виклику WriteTags для форматів FLAC, MP3 або OPUS з використанням бібліотеки lofty може статися неповний запис або пошкодження оригінального аудіофайлу при раптовому вимкненні живлення або перериванні процесу",
+          "mitigation": "atomic file replace через використання тимчасового файлу з наступним системним викликом rename"
+        },
+        {
+          "category": "Race Condition",
+          "severity": "medium",
+          "description": "Паралельні актори какао/kameo у процесі запису write_album_gain можуть викликати конфлікти запису та блокування у базі даних SQLite WAL під час оновлення спільних тегів альбому",
+          "mitigation": "SQLite transaction boundaries з використанням рівнів ізоляції SERIALIZABLE або EXCLUSIVE"
+        },
+        {
+          "category": "Resource Exhaustion",
+          "severity": "medium",
+          "description": "Повідомлення AnalyzeTrack для великих файлів FLAC або OPUS можуть перевищити доступну пам'ять, якщо параметр max_concurrent_analysis налаштований невірно або ігнорується",
+          "mitigation": "bounded concurrency за допомогою Tokio semaphore для обмеження кількості паралельних завдань аналізу гучності"
+        },
+        {
+          "category": "Input Injection",
+          "severity": "low",
+          "description": "Некоректне значення target_lufs у lua_config_keys може вийти за межі діапазону від -50.0 до 0.0 та спричинити математичне переповнення або спотворення розрахунків EBU R128",
+          "mitigation": "path/tag sanitization та сувора валідація діапазону значень конфігурації при ініціалізації RegisterPlugin"
+        }
+      ]
+    },
+    "verdict": {
+      "decision": "APPROVE",
+      "comments": []
+    },
+    "stop_reason": "approved",
+    "report": "# Плагін ReplayGain EBU R128 (`replaygain_ebu_r128`)\n\n**Етап конвеєра:** `normalize` | **Формати:** FLAC, MP3, OPUS\n\nАналізує гучність аудіофайлів за стандартом EBU R128 без перекодування та записує теги через атомарну заміну файлів з безпечною обробкою транзакцій SQLite WAL.\n\n## Контракт актора (`kameo`)\n- `AnalyzeTrack: TrackPath -> ReplayGainResult`\n- `WriteTags: TrackPathWithPermissions -> OperationStatus`\n- `RegisterPlugin: PluginMetadata -> Ack`\n\n## Конфігурація Lua (`config.lua`)\n- `target_lufs (number, -23.0): цільовий показник інтегральної гучності за EBU R128 з обовковою валідацією діапазону від -50.0 до 0.0`\n- `max_concurrent_analysis (integer, 4): максимальна кількість паралельних завдань аналізу аудіо для запобігання вичерпанню пам'яті`\n- `write_album_gain (boolean, true): чи розраховувати та записувати теги альбому з ізоляцією транзакцій SQLite`\n\n## Відновлення після збою (SQLite WAL)\nУ разі збою через пошкоджені аудіофайли, відсутність прав доступу або помилки паралельних транзакцій SQLite WAL, операція безпечно відкочується без падіння конвеєра, пошкоджені потоки логуються як помилки аналізу, а атомарна заміна файлів гарантує ідемпотентність та збереження оригінального файлу через використання тимчасового файлу з подальшим перейменуванням.\n\n## Припущення та відкриті питання\n- Бібліотека lofty підтримує атомарний перезапис тегів через тимчасові файли для всіх цільових форматів.\n- База даних SQLite у режимі WAL забезпечує достатній рівень ізоляції для безпечного паралельного оновлення даних альбому.\n\n## План тестування (тестованість 4/5)\n- AnalyzeTrack: TrackPath з валідним FLAC файлом та target_lufs = -23.0 -> Повертає ReplayGainResult з обчисленими значеннями інтегральної гучності без пошкодження оригінального файлу\n- WriteTags: TrackPathWithPermissions з відсутніми правами запису на MP3 файл -> Повертає OperationStatus з помилкою доступу та безпечно відкочує транзакцію без зміни файлу\n- RegisterPlugin: PluginMetadata з коректною конфігурацією -> Потверджує реєстрацію через Ack та ініціалізує SQLite WAL базу даних\n- AnalyzeTrack: TrackPath із пошкодженим OPUS файлом -> Логує помилку аналізу, запобігає падінню конвеєра та коректно завершує потік обробки\n- WriteTags: TrackPathWithPermissions з write_album_gain = true та паралельними викликами -> Успішно записує теги альбому з ізоляцією SQLite WAL без конфліктів блокування\n\n### Пропущені граничні випадки\n- Пошкоджені або нульові аудіофайли для форматів FLAC, MP3, OPUS під час виклику AnalyzeTrack\n- Спроба запису тегів WriteTags для файлів із відсутніми або лише для читання правами доступу\n- Конфлікти паралельних транзакцій SQLite WAL та блокування бази даних під час оновлення album_gain\n- Ідемпотентні повторні спроби (retries) для перерваних операцій атомарної заміни через тимчасові файли\n- Перевірка граничних значень target_lufs за межами допустимого діапазону від -50.0 до 0.0\n\n## Ризики надійності та безпеки даних\n- **[HIGH] Data Loss**: Під час виклику WriteTags для форматів FLAC, MP3 або OPUS з використанням бібліотеки lofty може статися неповний запис або пошкодження оригінального аудіофайлу при раптовому вимкненні живлення або перериванні процесу -> atomic file replace через використання тимчасового файлу з наступним системним викликом rename\n- **[MEDIUM] Race Condition**: Паралельні актори какао/kameo у процесі запису write_album_gain можуть викликати конфлікти запису та блокування у базі даних SQLite WAL під час оновлення спільних тегів альбому -> SQLite transaction boundaries з використанням рівнів ізоляції SERIALIZABLE або EXCLUSIVE\n- **[MEDIUM] Resource Exhaustion**: Повідомлення AnalyzeTrack для великих файлів FLAC або OPUS можуть перевищити доступну пам'ять, якщо параметр max_concurrent_analysis налаштований невірно або ігнорується -> bounded concurrency за допомогою Tokio semaphore для обмеження кількості паралельних завдань аналізу гучності\n- **[LOW] Input Injection**: Некоректне значення target_lufs у lua_config_keys може вийти за межі діапазону від -50.0 до 0.0 та спричинити математичне переповнення або спотворення розрахунків EBU R128 -> path/tag sanitization та сувора валідація діапазону значень конфігурації при ініціалізації RegisterPlugin\n\n## Контекст із бази знань `music-manager`\nОсь перевірені факти про архітектуру `music-manager`, отримані з бази знань:\n\n* Координатор (`Coordinator`) є центральним актором системи, який супроводжує кожен трек від його виявлення до кінця конвеєра [[Координатор#Координатор]].\n* Для побудови асинхронних відмовостійких акторів використовується бібліотека `kameo` (версія 0.20) на базі `Tokio`, де актор реалізує трейт `Actor`, а повідомлення — трейт `Message<T>` з методом `handle` [[Модель акторів#Що таке kameo?]].\n* Плагіни обробки (`ProcessingPlugin`) відповідають за виконання одного конкретного етапу конвеєра над треком [[Плагіни#Плагіни]].\n* Координатор зберігає упорядкований список етапів конвеєра `pipeline_steps` (налаштовується через конфігурацію Lua) та реєстр плагінів `registered_plugins` (словник «назва етапу -> посилання на актора») [[Координатор#Що зберігає координатор?]].\n* Плагін реєструється в системі автоматично, коли під час старту надсилає актору-координатору повідомлення `RegisterPlugin` [[Координатор#Що зберігає координатор?]].\n\n## Рішення\nAPPROVE після 3 чернеток (причина зупинки: approved)."
+  },
+  "trace": [
+    {
+      "t": 0.01,
+      "author": "plugin_spec_team_kb",
+      "node": "intake@1",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 0.79,
+      "author": "kb_researcher",
+      "node": "kb_researcher@1",
+      "route": null,
+      "tool_calls": [
+        "search_knowledge"
+      ],
+      "text": ""
+    },
+    {
+      "t": 4.94,
+      "author": "kb_researcher",
+      "node": "kb_researcher@1",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 6.2,
+      "author": "kb_researcher",
+      "node": "kb_researcher@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "Ось перевірені факти про архітектуру `music-manager`, отримані з бази знань:\n\n* Координатор (`Coordinator`) є центральним актором системи, який супроводжує кожен трек від його виявлення до кінця конвеєра [[Координатор#Координатор]].\n* Для побудови асинхронних відмовостійких акторів використовується "
+    },
+    {
+      "t": 7.96,
+      "author": "plugin_architect",
+      "node": "plugin_architect@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"replaygain_ebu_r128\",\n  \"title\": \"Плагін ReplayGain EBU R128\",\n  \"pipeline_stage\": \"normalize\",\n  \"summary\": \"Аналізує гучність аудіофайлів за стандартом EBU R128 та записує відповідні теги без перекодування.\",\n  \"supported_formats\": [\n    \"FLAC\",\n    \"MP3\",\n    \"OPUS\"\n  ],\n  \"ac"
+    },
+    {
+      "t": 7.97,
+      "author": "plugin_spec_team_kb",
+      "node": "spec_check@1",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 9.46,
+      "author": "qa_engineer",
+      "node": "qa_engineer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 4,\n  \"missing_cases\": [\n    \"Пошкоджений аудіофайл або невалідний бітовий потік для FLAC, MP3, OPUS\",\n    \"Файл аудіозапису з відсутніми або доступними тільки для читання тегами (read-only permissions)\",\n    \"Збій запису на диск під час виконання WriteTags через брак вільного місц"
+    },
+    {
+      "t": 9.93,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"risks\": [\n    {\n      \"category\": \"Data Loss\",\n      \"severity\": \"high\",\n      \"description\": \"Прямий запис тегів ReplayGain EBU R128 через бібліотеку lofty в аудіофайли форматів FLAC, MP3 та OPUS може пошкодити оригінальні файли у разі раптового збою живлення або завершення процесу під час пер"
+    },
+    {
+      "t": 9.94,
+      "author": "plugin_spec_team_kb",
+      "node": "reviews@1",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 11.55,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\"decision\": \"REVISE\", \"comments\": [\"Додати використання тимчасових файлів та атомарної заміни (atomic file replace) під час виконання WriteTags для запобігання втраті даних при пошкодженні оригінальних аудіофайлів.\", \"Включити валідацію діапазону параметра target_lufs у Lua-конфігурації для захисту"
+    },
+    {
+      "t": 11.55,
+      "author": "plugin_spec_team_kb",
+      "node": "gate@1",
+      "route": "revise",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 13.3,
+      "author": "plugin_architect",
+      "node": "plugin_architect@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"replaygain_ebu_r128\",\n  \"title\": \"Плагін ReplayGain EBU R128\",\n  \"pipeline_stage\": \"normalize\",\n  \"summary\": \"Аналізує гучність аудіофайлів за стандартом EBU R128 з обмеженням паралельності та записує відповідні теги через атомарну заміну файлів без перекодування.\",\n  \"supported_"
+    },
+    {
+      "t": 13.31,
+      "author": "plugin_spec_team_kb",
+      "node": "spec_check@2",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 14.75,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\"risks\": [{\"category\": \"Data Loss\", \"severity\": \"high\", \"description\": \"Пакет lofty може пошкодити оригінальні аудіоформати FLAC, MP3 або OPUS під час виклику WriteTags, якщо тимчасовий файл створюється на іншому розділі диска і операція перенесення не є атомарною.\", \"mitigation\": \"atomic file repl"
+    },
+    {
+      "t": 15.03,
+      "author": "qa_engineer",
+      "node": "qa_engineer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 4,\n  \"missing_cases\": [\n    \"Пошкоджений аудіофайл для форматів FLAC, MP3 та OPUS під час виклику AnalyzeTrack\",\n    \"Файл з відсутніми або read-only правами доступу під час виклику WriteTags\",\n    \"Конфігурація з граничними значеннями target_lufs (-50.0 та 0.0) та поза їх межами\""
+    },
+    {
+      "t": 15.04,
+      "author": "plugin_spec_team_kb",
+      "node": "reviews@2",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 16.36,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"decision\": \"REVISE\",\n  \"comments\": [\n    \"Додати обробку пошкоджених аудіофайлів форматів FLAC, MP3 та OPUS у recovery_policy для уникнення падіння під час AnalyzeTrack.\",\n    \"Включити перевірку прав доступу (read-only файли) до actor_messages для WriteTags.\",\n    \"Додати валідацію граничних з"
+    },
+    {
+      "t": 16.37,
+      "author": "plugin_spec_team_kb",
+      "node": "gate@2",
+      "route": "revise",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 18.17,
+      "author": "plugin_architect",
+      "node": "plugin_architect@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"replaygain_ebu_r128\",\n  \"title\": \"Плагін ReplayGain EBU R128\",\n  \"pipeline_stage\": \"normalize\",\n  \"summary\": \"Аналізує гучність аудіофайлів за стандартом EBU R128 без перекодування та записує теги через атомарну заміну файлів з безпечною обробкою транзакцій SQLite WAL.\",\n  \"suppo"
+    },
+    {
+      "t": 18.17,
+      "author": "plugin_spec_team_kb",
+      "node": "spec_check@3",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 19.85,
+      "author": "qa_engineer",
+      "node": "qa_engineer@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 4,\n  \"missing_cases\": [\n    \"Пошкоджені або нульові аудіофайли для форматів FLAC, MP3, OPUS під час виклику AnalyzeTrack\",\n    \"Спроба запису тегів WriteTags для файлів із відсутніми або лише для читання правами доступу\",\n    \"Конфлікти паралельних транзакцій SQLite WAL та блокува"
+    },
+    {
+      "t": 20.07,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"risks\": [\n    {\n      \"category\": \"Data Loss\",\n      \"severity\": \"high\",\n      \"description\": \"Під час виклику WriteTags для форматів FLAC, MP3 або OPUS з використанням бібліотеки lofty може статися неповний запис або пошкодження оригінального аудіофайлу при раптовому вимкненні живлення або пер"
+    },
+    {
+      "t": 20.07,
+      "author": "plugin_spec_team_kb",
+      "node": "reviews@3",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 25.87,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@3",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\"decision\": \"APPROVE\", \"comments\": []}"
+    },
+    {
+      "t": 25.87,
+      "author": "plugin_spec_team_kb",
+      "node": "gate@3",
+      "route": "publish",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 25.88,
+      "author": "plugin_spec_team_kb",
+      "node": "publish@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "# Плагін ReplayGain EBU R128 (`replaygain_ebu_r128`)\n\n**Етап конвеєра:** `normalize` | **Формати:** FLAC, MP3, OPUS\n\nАналізує гучність аудіофайлів за стандартом EBU R128 без перекодування та записує теги через атомарну заміну файлів з безпечною обробкою транзакцій SQLite WAL.\n\n## Контракт актора (`k"
+    }
+  ],
+  "llm_calls": {
+    "kb_researcher": 2,
+    "plugin_architect": 3,
+    "qa_engineer": 3,
+    "reliability_reviewer": 3,
+    "lead_reviewer": 3
+  },
+  "tokens": {
+    "kb_researcher": 1437,
+    "plugin_architect": 5542,
+    "qa_engineer": 2895,
+    "reliability_reviewer": 3026,
+    "lead_reviewer": 6618
+  },
+  "seconds": 25.88
+}

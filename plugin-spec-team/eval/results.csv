@@ -1,0 +1,11 @@
+id,system,formats,actor_messages,lua_keys,format_issues,testability,missing_cases,test_cases,risks,risk_categories,high_risks,drafts,stop_reason,llm_calls,tokens,seconds
+R1,team,3,3,3,0,5,5,5,4,4,1,3,max_drafts,12,17085,24.4
+R1,solo,3,3,4,0,5,3,4,3,3,1,1,single call,1,1456,3.61
+R2,team,6,3,3,0,4,5,5,3,3,0,1,approved,4,4246,4.15
+R2,solo,5,3,3,0,5,3,4,3,3,0,1,single call,1,1370,3.09
+R3,team,2,4,5,0,4,5,5,4,4,2,3,max_drafts,12,17212,19.26
+R3,solo,2,3,4,0,4,4,4,4,4,1,1,single call,1,1630,4.23
+R4,team,6,3,4,0,4,5,5,4,4,2,3,max_drafts,12,17529,19.5
+R4,solo,6,3,3,0,5,4,4,3,3,0,1,single call,1,1500,3.72
+R5,team,6,4,4,0,4,6,6,4,4,2,3,approved,12,18301,15.07
+R5,solo,6,3,3,0,5,3,4,3,3,1,1,single call,1,1466,3.88

@@ -1,0 +1,230 @@
+{
+  "state": {
+    "drafts": 2,
+    "feedback": "Додати обробку несанітарних метаданих (artist, album, title) для запобігання path traversal атак за межі target_base_dir у recovery_policy.; Забезпечити атомарність транзакцій SQLite WAL для BatchRename, щоб уникнути втрати даних та розсинхронізації шляхів.; Опрацювати сценарій відсутності обов'язкових тегів або пошкоджених файлів через lofty у механізмах відновлення та повідомленнях actor_messages.; Додати валідацію та санітарну обробку path_template у lua_config_keys для уникнення порожніх рядків та недопустимих символів файлової системи.; Впровадити блокування або механізми захисту від конкурентного доступу (race condition) між OrganizeTrack та BatchRename на рівні SQLite WAL.",
+    "format_issues": [],
+    "kb_context": "",
+    "request": "Плагін організації та перейменування файлів музичної бібліотеки у структуру директорій Artist/Year - Album/Track - Title за шаблоном із Lua-конфігурації з оновленням шляхів у SQLite.",
+    "plugin_spec": {
+      "plugin_name": "library_file_organizer",
+      "title": "Плагін організації та перейменування файлів",
+      "pipeline_stage": "organize",
+      "summary": "Організовує та перейменовує аудіофайли бібліотеки у структуру Artist/Year - Album/Track - Title за допомогою Lua-шаблонів із захистом від path traversal та атомарним оновленням SQLite WAL.",
+      "supported_formats": [
+        "FLAC",
+        "MP3",
+        "M4A",
+        "OPUS",
+        "WAV",
+        "ALAC"
+      ],
+      "actor_messages": [
+        "OrganizeTrack: TrackId -> ResultPath",
+        "BatchRename: Vec<TrackId> -> BatchResult",
+        "ValidateMetadata: TrackId -> ValidationReport",
+        "RollbackMove: (TrackId, OldPath, NewPath) -> Result"
+      ],
+      "lua_config_keys": [
+        "path_template (string, \"Artist/Year - Album/Track - Title\"): валідований шаблон формування шляху з санітарною обробкою недопустимих файлових символів",
+        "target_base_dir (string, \"/var/music/organized\"): цільова коренева директорія для захисту від виходу за межі шляху",
+        "conflict_resolution (string, \"rename_suffix\"): стратегія вирішення конфліктів імен при збігу шляхів",
+        "fallback_artist (string, \"Unknown Artist\"): значення за замовчуванням для відсутніх або пошкоджених тегів через lofty"
+      ],
+      "recovery_policy": "Ідемпотентне відновлення через атомарні транзакції SQLite WAL з блокуванням рівня бази для уникнення race condition між OrganizeTrack та BatchRename, санітарною обробкою та скануванням metadata на path traversal за межі target_base_dir, а також коректною обробкою пошкоджених файлів через lofty.",
+      "assumptions": [
+        "Таблиця треків у SQLite містить поля id, file_path, artist, year, album, track_number та title разом зі статусом обробки.",
+        "Модуль lofty використовується для читання тегів, а у разі пошкодження файл позначається як помилковий у базі даних.",
+        "SQLite WAL налаштований у режимі суворих транзакцій для запобігання втраті шляхів при паралельному виконанні."
+      ]
+    },
+    "qa_review": {
+      "testability": 4,
+      "missing_cases": [
+        "Пошкоджені аудіофайли FLAC або MP3, які викликають помилку парсингу метаданих у lofty",
+        "Спроба path traversal атаки через шкідливі символи у тегах artist або album під час генерації шляху за Lua-шаблоном",
+        "Відсутність або обмеження прав доступу на запис (read-only) для target_base_dir або цільових файлів на диску",
+        "Ідемпотентні повторні виклики OrganizeTrack для вже перейменованого треку",
+        "Граничні значення конфігурації path_template з порожніми рядками або недопустимими управляючими символами"
+      ],
+      "test_cases": [
+        "OrganizeTrack з валідними тегами та стандартним path_template -> Переміщення файлу у структуровану директорію та оновлення SQLite WAL атомарно",
+        "OrganizeTrack для треку з відсутніми тегами artist та title -> Використання fallback_artist ('Unknown Artist') та збереження файлу за шаблоном",
+        "BatchRename для списку з дубльованими шляхами при conflict_resolution equal 'rename_suffix' -> Успішне перейменування з унікальними суфіксами без втрати даних",
+        "ValidateMetadata з пошкодженим аудіофайлом через lofty -> Повернення звіту про помилку та позначення треку як помилкового в базі даних",
+        "OrganizeTrack зі спробою path traversal (наприклад, тег містить '../../etc/passwd') -> Захист від виходу за межі target_base_dir та повернення помилки валідації",
+        "RollbackMove для існуючої транзакції переміщення -> Успешне повернення файлу на стару позицію та відновлення стану бази даних"
+      ]
+    },
+    "reliability_review": {
+      "risks": [
+        {
+          "category": "Data Loss",
+          "severity": "high",
+          "description": "Під час виконання BatchRename для Vec<TrackId> переміщення великої кількості файлів із форматами FLAC, MP3, M4A, OPUS, WAV, ALAC у цільову директорію target_base_dir може призвести до часткового збою файлової системи, залишаючи стан SQLite WAL та фізичні файли синхронізованими лише частково, якщо операції move не завершені всередині єдиної транзакції.",
+          "mitigation": "atomic file replace та SQLite transaction boundaries для фіксації кожного переміщення шляху разом із фіксацією у базі даних через RollbackMove."
+        },
+        {
+          "category": "Race Condition",
+          "severity": "medium",
+          "description": "Одночасне виклики акторних повідомлень OrganizeTrack та BatchRename можуть призвести до взаємного блокування або перезапису однакових цільових шляхів Artist/Year - Album/Track - Title, порушуючи стратегію conflict_resolution у режимі rename_suffix.",
+          "mitigation": "SQLite transaction boundaries з ексклюзивним блокуванням рівнів бази даних та bounded concurrency для черги обробки треків."
+        },
+        {
+          "category": "Input Injection",
+          "severity": "high",
+          "description": "Пошкоджені або зловмисні теги через lofty, що містять символи traverse штекерів (наприклад, ../), можуть призвести до виходу за межі target_base_dir під час підстановки path_template через Lua.",
+          "mitigation": "path/tag sanitization та жорстка перевірка шляху перед кожною операцією перейменування для гарантування знаходження у target_base_dir."
+        }
+      ]
+    },
+    "verdict": {
+      "decision": "APPROVE",
+      "comments": []
+    },
+    "stop_reason": "approved",
+    "report": "# Плагін організації та перейменування файлів (`library_file_organizer`)\n\n**Етап конвеєра:** `organize` | **Формати:** FLAC, MP3, M4A, OPUS, WAV, ALAC\n\nОрганізовує та перейменовує аудіофайли бібліотеки у структуру Artist/Year - Album/Track - Title за допомогою Lua-шаблонів із захистом від path traversal та атомарним оновленням SQLite WAL.\n\n## Контракт актора (`kameo`)\n- `OrganizeTrack: TrackId -> ResultPath`\n- `BatchRename: Vec<TrackId> -> BatchResult`\n- `ValidateMetadata: TrackId -> ValidationReport`\n- `RollbackMove: (TrackId, OldPath, NewPath) -> Result`\n\n## Конфігурація Lua (`config.lua`)\n- `path_template (string, \"Artist/Year - Album/Track - Title\"): валідований шаблон формування шляху з санітарною обробкою недопустимих файлових символів`\n- `target_base_dir (string, \"/var/music/organized\"): цільова коренева директорія для захисту від виходу за межі шляху`\n- `conflict_resolution (string, \"rename_suffix\"): стратегія вирішення конфліктів імен при збігу шляхів`\n- `fallback_artist (string, \"Unknown Artist\"): значення за замовчуванням для відсутніх або пошкоджених тегів через lofty`\n\n## Відновлення після збою (SQLite WAL)\nІдемпотентне відновлення через атомарні транзакції SQLite WAL з блокуванням рівня бази для уникнення race condition між OrganizeTrack та BatchRename, санітарною обробкою та скануванням metadata на path traversal за межі target_base_dir, а також коректною обробкою пошкоджених файлів через lofty.\n\n## Припущення та відкриті питання\n- Таблиця треків у SQLite містить поля id, file_path, artist, year, album, track_number та title разом зі статусом обробки.\n- Модуль lofty використовується для читання тегів, а у разі пошкодження файл позначається як помилковий у базі даних.\n- SQLite WAL налаштований у режимі суворих транзакцій для запобігання втраті шляхів при паралельному виконанні.\n\n## План тестування (тестованість 4/5)\n- OrganizeTrack з валідними тегами та стандартним path_template -> Переміщення файлу у структуровану директорію та оновлення SQLite WAL атомарно\n- OrganizeTrack для треку з відсутніми тегами artist та title -> Використання fallback_artist ('Unknown Artist') та збереження файлу за шаблоном\n- BatchRename для списку з дубльованими шляхами при conflict_resolution equal 'rename_suffix' -> Успішне перейменування з унікальними суфіксами без втрати даних\n- ValidateMetadata з пошкодженим аудіофайлом через lofty -> Повернення звіту про помилку та позначення треку як помилкового в базі даних\n- OrganizeTrack зі спробою path traversal (наприклад, тег містить '../../etc/passwd') -> Захист від виходу за межі target_base_dir та повернення помилки валідації\n- RollbackMove для існуючої транзакції переміщення -> Успешне повернення файлу на стару позицію та відновлення стану бази даних\n\n### Пропущені граничні випадки\n- Пошкоджені аудіофайли FLAC або MP3, які викликають помилку парсингу метаданих у lofty\n- Спроба path traversal атаки через шкідливі символи у тегах artist або album під час генерації шляху за Lua-шаблоном\n- Відсутність або обмеження прав доступу на запис (read-only) для target_base_dir або цільових файлів на диску\n- Ідемпотентні повторні виклики OrganizeTrack для вже перейменованого треку\n- Граничні значення конфігурації path_template з порожніми рядками або недопустимими управляючими символами\n\n## Ризики надійності та безпеки даних\n- **[HIGH] Data Loss**: Під час виконання BatchRename для Vec<TrackId> переміщення великої кількості файлів із форматами FLAC, MP3, M4A, OPUS, WAV, ALAC у цільову директорію target_base_dir може призвести до часткового збою файлової системи, залишаючи стан SQLite WAL та фізичні файли синхронізованими лише частково, якщо операції move не завершені всередині єдиної транзакції. -> atomic file replace та SQLite transaction boundaries для фіксації кожного переміщення шляху разом із фіксацією у базі даних через RollbackMove.\n- **[MEDIUM] Race Condition**: Одночасне виклики акторних повідомлень OrganizeTrack та BatchRename можуть призвести до взаємного блокування або перезапису однакових цільових шляхів Artist/Year - Album/Track - Title, порушуючи стратегію conflict_resolution у режимі rename_suffix. -> SQLite transaction boundaries з ексклюзивним блокуванням рівнів бази даних та bounded concurrency для черги обробки треків.\n- **[HIGH] Input Injection**: Пошкоджені або зловмисні теги через lofty, що містять символи traverse штекерів (наприклад, ../), можуть призвести до виходу за межі target_base_dir під час підстановки path_template через Lua. -> path/tag sanitization та жорстка перевірка шляху перед кожною операцією перейменування для гарантування знаходження у target_base_dir.\n\n## Рішення\nAPPROVE після 2 чернеток (причина зупинки: approved)."
+  },
+  "trace": [
+    {
+      "t": 0.01,
+      "author": "plugin_spec_team",
+      "node": "intake@1",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 2.27,
+      "author": "plugin_architect",
+      "node": "plugin_architect@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"library_file_organizer\",\n  \"title\": \"Плагін організації та перейменування файлів\",\n  \"pipeline_stage\": \"organize\",\n  \"summary\": \"Організовує та перейменовує аудіофайли бібліотеки у цільову структуру директорій на основі Lua-шаблону з оновленням шляхів у базі даних SQLite WAL.\",\n "
+    },
+    {
+      "t": 2.27,
+      "author": "plugin_spec_team",
+      "node": "spec_check@1",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 4.08,
+      "author": "qa_engineer",
+      "node": "qa_engineer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 4,\n  \"missing_cases\": [\n    \"Пошкоджений або нечитабельний аудіофайл при спробі перейменування чи читанні через lofty\",\n    \"Відсутність прав на запис у цільову директорію target_base_dir (disk/API failures)\",\n    \"Відсутність обов'язкових тегів (наприклад, artist або title) у баз"
+    },
+    {
+      "t": 9.68,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\"risks\": [{\"category\": \"Data Loss\", \"severity\": \"high\", \"description\": \"Під час виконання BatchRename через повідомлення BatchResult для форматів FLAC, MP3, M4A, OPUS, WAV, ALAC може статися часткове перенесення файлів на диск без атомарного оновлення таблиці треків у SQLite WAL, що призведе до роз"
+    },
+    {
+      "t": 9.68,
+      "author": "plugin_spec_team",
+      "node": "reviews@1",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 11.02,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"decision\": \"REVISE\",\n  \"comments\": [\n    \"Додати обробку несанітарних метаданих (artist, album, title) для запобігання path traversal атак за межі target_base_dir у recovery_policy.\",\n    \"Забезпечити атомарність транзакцій SQLite WAL для BatchRename, щоб уникнути втрати даних та розсинхронізац"
+    },
+    {
+      "t": 11.02,
+      "author": "plugin_spec_team",
+      "node": "gate@1",
+      "route": "revise",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 13.17,
+      "author": "plugin_architect",
+      "node": "plugin_architect@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"plugin_name\": \"library_file_organizer\",\n  \"title\": \"Плагін організації та перейменування файлів\",\n  \"pipeline_stage\": \"organize\",\n  \"summary\": \"Організовує та перейменовує аудіофайли бібліотеки у структуру Artist/Year - Album/Track - Title за допомогою Lua-шаблонів із захистом від path traversa"
+    },
+    {
+      "t": 13.17,
+      "author": "plugin_spec_team",
+      "node": "spec_check@2",
+      "route": "ok",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 15.11,
+      "author": "reliability_reviewer",
+      "node": "reliability_reviewer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"risks\": [\n    {\n      \"category\": \"Data Loss\",\n      \"severity\": \"high\",\n      \"description\": \"Під час виконання BatchRename для Vec<TrackId> переміщення великої кількості файлів із форматами FLAC, MP3, M4A, OPUS, WAV, ALAC у цільову директорію target_base_dir може призвести до часткового збою "
+    },
+    {
+      "t": 15.32,
+      "author": "qa_engineer",
+      "node": "qa_engineer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"testability\": 4,\n  \"missing_cases\": [\n    \"Пошкоджені аудіофайли FLAC або MP3, які викликають помилку парсингу метаданих у lofty\",\n    \"Спроба path traversal атаки через шкідливі символи у тегах artist або album під час генерації шляху за Lua-шаблоном\",\n    \"Відсутність або обмеження прав досту"
+    },
+    {
+      "t": 15.32,
+      "author": "plugin_spec_team",
+      "node": "reviews@2",
+      "route": null,
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 16.24,
+      "author": "lead_reviewer",
+      "node": "lead_reviewer@2",
+      "route": null,
+      "tool_calls": [],
+      "text": "{\n  \"decision\": \"APPROVE\",\n  \"comments\": []\n}"
+    },
+    {
+      "t": 16.24,
+      "author": "plugin_spec_team",
+      "node": "gate@2",
+      "route": "publish",
+      "tool_calls": [],
+      "text": ""
+    },
+    {
+      "t": 16.25,
+      "author": "plugin_spec_team",
+      "node": "publish@1",
+      "route": null,
+      "tool_calls": [],
+      "text": "# Плагін організації та перейменування файлів (`library_file_organizer`)\n\n**Етап конвеєра:** `organize` | **Формати:** FLAC, MP3, M4A, OPUS, WAV, ALAC\n\nОрганізовує та перейменовує аудіофайли бібліотеки у структуру Artist/Year - Album/Track - Title за допомогою Lua-шаблонів із захистом від path trave"
+    }
+  ],
+  "llm_calls": {
+    "plugin_architect": 2,
+    "qa_engineer": 2,
+    "reliability_reviewer": 2,
+    "lead_reviewer": 2
+  },
+  "tokens": {
+    "plugin_architect": 2764,
+    "qa_engineer": 2143,
+    "reliability_reviewer": 2064,
+    "lead_reviewer": 4642
+  },
+  "seconds": 16.25
+}
